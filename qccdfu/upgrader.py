@@ -135,7 +135,7 @@ class Upgrader:
     # ---- protocol steps -----------------------------------------------------------
     def _connect(self, retry=True):
         self.t.set_feature(p.connection_request(self.t.feature_len))
-        report = self._read_report()
+        report = self._read_input()
         status = report[2] if len(report) > 2 else None
         if status == 0:
             self.connected = True
@@ -281,16 +281,33 @@ class Upgrader:
     def _send(self, opcode, payload=b""):
         self.t.write(p.encode_message(opcode, payload, self.t.output_len))
 
-    def _read_report(self, timeout=None):
+    def _read_input(self, timeout=None):
+        """Next input report with the upgrade report ID; one deadline covers any skipped reports."""
         timeout = self.settings.read_timeout_s if timeout is None else timeout
-        try:
-            return self.t.read(timeout=timeout)
-        except TimeoutError:
-            raise UpgradeError(f"no response from device within {timeout:g} s")
+        deadline = self._clock() + timeout
+        while True:
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                raise UpgradeError(f"no response from device within {timeout:g} s")
+            try:
+                report = self.t.read(timeout=remaining)
+            except TimeoutError:
+                raise UpgradeError(f"no response from device within {timeout:g} s")
+            if report and report[0] == p.INPUT_REPORT_ID:
+                return report
 
     def _read_message(self, timeout=None):
+        """Next non-empty upgrade message; one deadline covers empty or foreign reports."""
+        timeout = self.settings.read_timeout_s if timeout is None else timeout
+        deadline = self._clock() + timeout
         while True:
-            msg = p.decode_message(self._read_report(timeout))
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                raise UpgradeError(f"no response from device within {timeout:g} s")
+            try:
+                msg = p.decode_message(self._read_input(remaining))
+            except ValueError as e:
+                raise UpgradeError(f"malformed report from device: {e}")
             if msg is not None:
                 return msg
 

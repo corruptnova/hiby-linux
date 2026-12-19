@@ -15,6 +15,11 @@ NO_DEVICE_HELP = (
     "  If it is listed by lsusb but not here, check permissions on /dev/hidraw* (see 70-hiby.rules).")
 
 
+FLASH_HINT = ("\n  The device keeps its old firmware until a new one is committed. Run 'qcc_update.py status':\n"
+              "  if it reports a new image that is not committed, run flash again with the same file to\n"
+              "  commit it; otherwise just run flash again.")
+
+
 class RealEnv:
     def __init__(self):
         self.out = sys.stdout
@@ -146,6 +151,10 @@ def cmd_flash(args, env):
     _say(env, f"         running firmware {major}.{minor:02d} (config {cfg})")
     _say(env, f"file   : {args.file}")
     _say(env, f"         {_file_summary(info)}")
+    if (info.major, info.minor) < (major, minor):
+        _say(env, f"warning: this file ({info.major}.{info.minor:02d}) is older than the running firmware "
+                  f"({major}.{minor:02d}). HiBy advises against downgrading; the chip decides whether it "
+                  f"accepts it.")
     if up.status() == 3:
         # The device runs an image from an earlier, uncommitted upgrade; 'flash' would only commit
         # that image, so it must be this file's version.
@@ -213,9 +222,9 @@ def main(argv=None, env=None):
     except PermissionError as e:
         return _fail(env, f"{e}. Run with sudo or install 70-hiby.rules.")
     except OSError as e:
-        return _fail(env, f"device I/O failed: {e}")
+        return _fail(env, f"device I/O failed: {e}" + (FLASH_HINT if args.cmd == "flash" else ""))
     except KeyboardInterrupt:
-        _say(env, "\ninterrupted")
+        _say(env, "\ninterrupted" + (FLASH_HINT if args.cmd == "flash" else ""))
         return 130
     finally:
         if args.trace_file:

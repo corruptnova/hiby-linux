@@ -39,7 +39,8 @@ HOST_VERSION_CFM = 0x1A
 ERROR_RES = 0x1F
 # Not in HidDfu.dll's table. Sent by the HiBy W4 BT (QCC518x, fw 1.13) instead of
 # TRANSFER_COMPLETE_IND after validation; the chip then rebooted, swapped and committed the new
-# image by itself once the host disconnected (observed 2026-12-18, 1.13 -> 1.30).
+# image by itself once the host disconnected (observed 2026-12-18, 1.13 -> 1.30). Seen on that one
+# flash only, so its name and meaning are inferred, not confirmed.
 SELF_COMPLETE_IND = 0x22
 
 OPCODE_NAMES = {
@@ -111,6 +112,8 @@ ERROR_NAMES = {
     0x69: "UPGRADE_HOST_ERROR_INTERNAL_ERROR_5",
     0x6A: "UPGRADE_HOST_ERROR_INTERNAL_ERROR_6",
     0x6B: "UPGRADE_HOST_ERROR_INTERNAL_ERROR_7",
+    # 0x80 and 0x81 are warnings in Qualcomm's table but treated as fatal here, the safe choice.
+    # 0x81 (sync id differs) shouldn't occur, since the sync id is a constant.
     0x80: "UPGRADE_HOST_WARN_APP_CONFIG_VERSION_INCOMPATIBLE",
     0x81: "UPGRADE_HOST_WARN_SYNC_ID_IS_DIFFERENT",
 }
@@ -160,11 +163,14 @@ def encode_message(opcode, payload, report_len):
 
 
 def decode_message(report):
-    if len(report) < 3 or report[1] == 0:
+    """The upgrade message in an input report, or None for empty reports and reports with another
+    report ID (the interface may send others, e.g. consumer keys)."""
+    if len(report) < 5 or report[0] != INPUT_REPORT_ID or report[1] == 0:
         return None
     declared = be16(report, 3)
-    payload = bytes(report[5:5 + declared])
-    return Message(opcode=report[2], payload=payload)
+    if 5 + declared > len(report):
+        raise ValueError(f"input report declares {declared} payload bytes but carries {len(report) - 5}")
+    return Message(opcode=report[2], payload=bytes(report[5:5 + declared]))
 
 
 def data_chunk_size(output_report_len):

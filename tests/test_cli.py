@@ -213,5 +213,35 @@ class FlashVersionChecks(unittest.TestCase):
         self.assertIn("trace", env.out.getvalue())
 
 
+class InterruptionHints(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.good = os.path.join(self.tmp.name, "fw.bin")
+        with open(self.good, "wb") as f:
+            f.write(build(minor=30))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_ctrl_c_during_flash_points_to_status(self):
+        up = StubUpgrader()
+        up.upgrade = lambda image: (_ for _ in ()).throw(KeyboardInterrupt())
+        env = Env(upgrader=up)
+        self.assertEqual(cli.main(["flash", "--yes", self.good], env=env), 130)
+        self.assertIn("status", env.out.getvalue())
+
+    def test_usb_drop_during_flash_points_to_status(self):
+        up = StubUpgrader()
+        up.upgrade = lambda image: (_ for _ in ()).throw(OSError(19, "No such device"))
+        env = Env(upgrader=up)
+        self.assertEqual(cli.main(["flash", "--yes", self.good], env=env), 1)
+        self.assertIn("status", env.out.getvalue())
+
+    def test_older_file_is_flagged(self):
+        env = Env(upgrader=StubUpgrader(version=(1, 31, 1)))
+        cli.main(["flash", "--yes", self.good], env=env)
+        self.assertIn("older", env.out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
