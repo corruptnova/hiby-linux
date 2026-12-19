@@ -151,7 +151,7 @@ Right now only the HiBy W4 is supported. Adding another device starts with data 
 
 HiBy's tool also updates other HiBy and TempoTec products, the BD100 and TempoTec M1 among them. They use one of three chip families. Qualcomm Bluetooth chips use the same protocol as the W4's Bluetooth side and should be the easiest to add. JieLi DACs need a recording from each model, because the loader, flash chip and layout can differ. Airoha devices haven't been reverse engineered at all yet.
 
-If you own one and want to help, open an issue with the following.
+If you own one and want to help, open an issue or email me at corruptnova@proton.me with the following.
 
 1. The device's name, model, color and firmware version.
 2. The output of `lsusb -v -d VID:PID` in each mode the device has, plus `./hiby_probe.py` if it lists the device. Both only read from the device.
@@ -176,7 +176,7 @@ python3 tools/usbmon_pcap.py summary my-device.pcap
 python3 tools/usbmon_pcap.py filter my-device.pcap trimmed.pcap 6,7,9
 ```
 
-Don't attach the recording to a public issue. It contains the vendor's firmware and loader. Say in the issue that you have one and I'll arrange a private way to share it.
+Don't attach the recording to a public issue. It contains the vendor's firmware and loader. Email me at corruptnova@proton.me instead and we'll sort out a private way to share it.
 
 ### Support levels
 
