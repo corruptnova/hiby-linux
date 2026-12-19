@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+# USB captures contain HiBy firmware and JieLi loader code: keep them local
+captures/
+*.pcap
+*.log
+# files from vendors' SDKs used by local tests
+local/

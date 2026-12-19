@@ -1,0 +1,18 @@
+# HiBy / TempoTec devices handled by HiBy USB DFU Tool, for unprivileged access.
+# Install:  sudo cp 70-hiby.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
+# then unplug/replug the device.
+
+# hiby_hid devices: the vendor HID interface has no interrupt endpoint, so the kernel makes
+# no hidraw node for it. Tools talk to it through usbfs (/dev/bus/usb/...).
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="32bb", ATTR{idProduct}=="0004", TAG+="uaccess"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="22e1", ATTR{idProduct}=="f00[a-e]", TAG+="uaccess"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="3302", ATTR{idProduct}=="51c0", TAG+="uaccess"
+
+# JieLi UBOOT bootloader (W4 DAC chip in update mode, "WL83UBOOT1.00"). jl_update.py detaches
+# usb-storage and talks bulk-only transport through usbfs, so it needs the usb_device node.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="4c4a", ATTR{idProduct}=="2942", TAG+="uaccess"
+
+# Qualcomm BT side (e.g. "HiBy W4 BT" = 0a12:4007, 0a12:1243, 32bb:0082): hidraw works.
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0a12", ATTRS{idProduct}=="4007", TAG+="uaccess"
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0a12", ATTRS{idProduct}=="1243", TAG+="uaccess"
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="32bb", ATTRS{idProduct}=="0082", TAG+="uaccess"
