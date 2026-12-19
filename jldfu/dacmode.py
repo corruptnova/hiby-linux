@@ -28,7 +28,8 @@ REPORT_LEN = 62
 CMD_INFO = 0x00000000
 CMD_PROTO_VERSION = 0x00000006
 CMD_ENTER_DFU = 0xAABB55FF
-USAGE_PAGE_FF32 = b"\x06\x32\xff"
+# report descriptor starts with Usage Page FF32, Usage 3: HiBy's own match key (usagePage, usage)
+CONTROL_DESC_START = b"\x06\x32\xff\x09\x03"
 KEY_NAME, KEY_VERSION = 0, 3
 
 
@@ -50,6 +51,8 @@ def _xor8(b):
 def build_report(cmd, payload=b"", v2=True):
     if cmd not in (CMD_INFO, CMD_PROTO_VERSION, CMD_ENTER_DFU):
         raise ValueError(f"command {cmd:#x} is not allowed")
+    if len(payload) > 0x3C - 5:
+        raise ValueError(f"payload of {len(payload)} bytes does not fit a report")
     pkt = bytearray(REPORT_LEN)
     pkt[0] = REPORT_ID
     struct.pack_into("<I", pkt, 1, cmd)
@@ -87,11 +90,16 @@ class HibyHid:
             time.sleep(0.01)
         return None
 
-    def _detect(self):
+    def _detect(self, attempts=2):
+        """v2 if the device answers the version query properly. Asked twice, so a late answer from
+        a busy v2 device doesn't make us fall back to v1 requests it would reject."""
         def accept(r):
             return r if _v2_reply_ok(r, CMD_PROTO_VERSION) else None
-        r = self._transact(build_report(CMD_PROTO_VERSION, v2=True), accept)
-        return 2 if r is not None and r[5] == 0 and r[6] >= 2 else 1
+        for _ in range(attempts):
+            r = self._transact(build_report(CMD_PROTO_VERSION, v2=True), accept)
+            if r is not None:
+                return 2 if r[5] == 0 and r[6] >= 2 else 1
+        return 1
 
     def info(self, key):
         v2 = self.protocol == 2
@@ -130,7 +138,7 @@ def _control_interface(base, name):
         for sub in os.listdir(ip):
             try:
                 with open(os.path.join(ip, sub, "report_descriptor"), "rb") as f:
-                    if USAGE_PAGE_FF32 in f.read():
+                    if f.read().startswith(CONTROL_DESC_START):
                         return int(_attr(ip, "bInterfaceNumber"), 16)
             except OSError:
                 continue
@@ -145,12 +153,16 @@ def find_dacs(base=SYSFS):
         p = os.path.join(base, name)
         if ":" in name or not _attr(p, "idVendor"):
             continue
-        if (int(_attr(p, "idVendor"), 16), int(_attr(p, "idProduct"), 16)) not in DAC_IDS:
-            continue
-        iface = _control_interface(base, name)
-        if iface is not None:
-            out.append(DacDev(name, "/dev/bus/usb/%03d/%03d" % (int(_attr(p, "busnum")), int(_attr(p, "devnum"))),
-                              _attr(p, "product") or "", iface))
+        try:
+            if (int(_attr(p, "idVendor"), 16), int(_attr(p, "idProduct"), 16)) not in DAC_IDS:
+                continue
+            iface = _control_interface(base, name)
+            if iface is not None:
+                out.append(DacDev(name, "/dev/bus/usb/%03d/%03d" % (int(_attr(p, "busnum")),
+                                                                     int(_attr(p, "devnum"))),
+                                  _attr(p, "product") or "", iface))
+        except (OSError, TypeError, ValueError):
+            continue                        # still enumerating or just vanished: next poll
     return out
 
 

@@ -114,13 +114,20 @@ def _image_files(image):
     return files
 
 
-def _product_id(image):
-    raw = image[0x10:0x20].rstrip(b"\xff").rstrip(b"\0")
+def product_text(raw):
+    """A product or version field as text: any trailing mix of 0xFF and NUL is padding.
+    Unreadable or empty fields give "". Used for both the .ufw and the device's flash."""
+    raw = bytes(raw).rstrip(b"\xff\x00")
     try:
-        pid = raw.decode("ascii")
+        text = raw.decode("ascii")
     except UnicodeDecodeError:
-        raise UfwError("flash image header has no readable product ID") from None
-    if not pid or not pid.isprintable():
+        return ""
+    return text if text.isprintable() else ""
+
+
+def _product_id(image):
+    pid = product_text(image[0x10:0x20])
+    if not pid:
         raise UfwError("flash image header has no readable product ID")
     return pid
 
@@ -146,4 +153,6 @@ def parse_ufw(data):
     isd = files["isd_config.ini"]
     if isd.addr + isd.length > len(image):
         raise UfwError("isd_config.ini lies outside the flash image")
+    if isd.length < 32:
+        raise UfwError(f"isd_config.ini is {isd.length} bytes; the loader needs its first 32")
     return Ufw(chip, records, image, _product_id(image), files, image[isd.addr:isd.addr + isd.length])

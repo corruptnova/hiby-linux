@@ -100,7 +100,7 @@ class OfficialUpgradeReplay(unittest.TestCase):
         replay = Replay(cmds)
         fw = ufw.parse_ufw(S.read(S.CYAN_UFW))
         ld = loader.loader_for_chip(S.read(S.DLL), fw.chip)
-        info = flasher.flash(device.Device(replay, rng), fw, loader.upload_image(ld.data, fw.isd_config))
+        info = flasher.flash(device.Device(replay, rng), fw, ld)
 
         self.assertEqual(info.product_id, "AC792N_W4_CYAN")
         self.assertEqual((info.flash_type, info.flash_id, info.buffer_size), (3, 0xEF4018, 0x8000))

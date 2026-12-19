@@ -81,7 +81,8 @@ class Bot(unittest.TestCase):
         f = ufw.parse_ufw(S.build_ufw(image=S.build_image(product="AC792N_TEST", size=0x8000)))
         fake = FakeJl(product="AC792N_TEST")
         t, io = bot(fake)
-        flasher.flash(device.Device(t), f, loader.upload_image(b"L" * 0x7800, f.isd_config))
+        with S.pin_test_loader():
+            flasher.flash(device.Device(t), f, S.TEST_LOADER)
         self.assertEqual(fake.rebooted_with, 2000)
 
 
@@ -123,9 +124,6 @@ class Discovery(unittest.TestCase):
             self.assertEqual(usbfs.find_bootloaders(root), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class Stalls(unittest.TestCase):
     def test_stalled_command_block_is_not_delivered_and_recovered(self):
@@ -148,3 +146,40 @@ class Stalls(unittest.TestCase):
         with self.assertRaises(TransportError) as cm:
             t.execute(bytes([0xC1]) + bytes(15), data_in_len=16)
         self.assertTrue(cm.exception.delivered)
+
+
+class Races(unittest.TestCase):
+    def test_device_half_gone_while_scanning_is_skipped(self):
+        with tempfile.TemporaryDirectory() as root:
+            Discovery().make(root, "3-2", 0x4C4A, 0x2942)
+            os.remove(os.path.join(root, "3-2", "devnum"))           # re-enumerating
+            os.makedirs(os.path.join(root, "3-5"))
+            open(os.path.join(root, "3-5", "idVendor"), "w").write("4c4a\n")   # no idProduct yet
+            self.assertEqual(usbfs.find_bootloaders(root), [])
+
+    def test_interface_half_gone_is_skipped(self):
+        with tempfile.TemporaryDirectory() as root:
+            Discovery().make(root, "3-2", 0x4C4A, 0x2942)
+            os.remove(os.path.join(root, "3-2:1.0", "bInterfaceNumber"))
+            self.assertEqual(usbfs.find_bootloaders(root), [])
+
+
+class RecoveryAfterUsbErrors(unittest.TestCase):
+    def test_timeout_after_command_block_triggers_reset_recovery(self):
+        t, io = bot()
+        recovered = []
+        io.reset_recovery = lambda: recovered.append(1)
+        orig = io.bulk
+
+        def bulk(ep, d, tmo):
+            if ep == EP_IN:
+                raise OSError(110, "Connection timed out")
+            return orig(ep, d, tmo)
+        io.bulk = bulk
+        with self.assertRaises(TransportError):
+            t.execute(bytes([0xC1]) + bytes(15), data_in_len=16)
+        self.assertEqual(recovered, [1])
+
+
+if __name__ == "__main__":
+    unittest.main()

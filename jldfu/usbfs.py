@@ -51,32 +51,43 @@ def _attr(path, name):
 
 
 def find_devices(ids, base=SYSFS, iface_class=0x08):
+    """Matching devices. One that is still enumerating or just vanished (missing attributes or
+    directories) is skipped this time round, so callers can simply poll again."""
     out = []
     for name in sorted(os.listdir(base)):
-        p = os.path.join(base, name)
-        if ":" in name or not _attr(p, "idVendor"):
+        try:
+            out += _scan_device(ids, base, name, iface_class)
+        except (OSError, TypeError, ValueError):
             continue
-        key = (int(_attr(p, "idVendor"), 16), int(_attr(p, "idProduct"), 16))
-        if key not in ids:
+    return out
+
+
+def _scan_device(ids, base, name, iface_class):
+    out = []
+    p = os.path.join(base, name)
+    if ":" in name or not _attr(p, "idVendor"):
+        return out
+    key = (int(_attr(p, "idVendor"), 16), int(_attr(p, "idProduct"), 16))
+    if key not in ids:
+        return out
+    for iname in sorted(os.listdir(base)):
+        if not iname.startswith(name + ":"):
             continue
-        for iname in sorted(os.listdir(base)):
-            if not iname.startswith(name + ":"):
-                continue
-            ip = os.path.join(base, iname)
-            if int(_attr(ip, "bInterfaceClass") or "0", 16) != iface_class:
-                continue
-            eps = {}
-            for e in os.listdir(ip):
-                if e.startswith("ep_") and _attr(os.path.join(ip, e), "type") == "Bulk":
-                    addr = int(_attr(os.path.join(ip, e), "bEndpointAddress"), 16)
-                    eps["in" if addr & 0x80 else "out"] = addr
-            if len(eps) != 2:
-                continue
-            drv = os.path.join(ip, "driver")
-            out.append(UsbDev(name, key[0], key[1], _attr(p, "product") or "",
-                              "/dev/bus/usb/%03d/%03d" % (int(_attr(p, "busnum")), int(_attr(p, "devnum"))),
-                              int(_attr(ip, "bInterfaceNumber"), 16), eps["in"], eps["out"],
-                              os.path.basename(os.readlink(drv)) if os.path.islink(drv) else ""))
+        ip = os.path.join(base, iname)
+        if int(_attr(ip, "bInterfaceClass") or "0", 16) != iface_class:
+            continue
+        eps = {}
+        for e in os.listdir(ip):
+            if e.startswith("ep_") and _attr(os.path.join(ip, e), "type") == "Bulk":
+                addr = int(_attr(os.path.join(ip, e), "bEndpointAddress"), 16)
+                eps["in" if addr & 0x80 else "out"] = addr
+        if len(eps) != 2:
+            continue
+        drv = os.path.join(ip, "driver")
+        out.append(UsbDev(name, key[0], key[1], _attr(p, "product") or "",
+                          "/dev/bus/usb/%03d/%03d" % (int(_attr(p, "busnum")), int(_attr(p, "devnum"))),
+                          int(_attr(ip, "bInterfaceNumber"), 16), eps["in"], eps["out"],
+                          os.path.basename(os.readlink(drv)) if os.path.islink(drv) else ""))
     return out
 
 
@@ -206,6 +217,7 @@ class BotTransport:
         except TransportError:
             raise
         except OSError as e:
+            self._recover()                 # the device may be mid-command; resynchronise it
             raise TransportError(f"USB transfer failed: {os.strerror(e.errno) if e.errno else e}") from None
         if status != 0:
             self._recover()

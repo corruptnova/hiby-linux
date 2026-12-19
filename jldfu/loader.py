@@ -16,10 +16,16 @@ from .crypto import crc16, lfsr_xor
 
 # chip name in the .ufw header -> (JieLi family code, LOADER resource id in the DLL)
 CHIP_LOADERS = {"AC792N": ("wl83", 0x7A)}
-# Loaders seen working on a real device (sha256 of the decoded 'data' entry -> version). This one is
-# in HiBy USB DFU Tool 1.3.9 and is byte-identical to what that tool uploaded in the W4 CYAN capture.
+# Loaders this tool will flash with: sha256 of the decoded 'data' entry -> version and source.
+# To add one (for example after a new HiBy USB DFU Tool release rebuilds it):
+#   1. record a USB capture of HiBy's own tool updating a real device (capture_usb.sh),
+#   2. confirm the RAM blocks it uploads (FB 06) equal the decoded 'data' entry plus isd_config.ini,
+#   3. make the replay test (tests/test_jl_oracle.py) pass against that capture,
+#   4. only then add the hash here with the loader version and the tool version it came from.
 KNOWN_LOADERS = {
-    "2c07e0d624cf81bcad76d2682fcc250d51f582f621da2c4aebcc3c2fedde17aa": "loader-$-@20251202-$7033eef",
+    "2c07e0d624cf81bcad76d2682fcc250d51f582f621da2c4aebcc3c2fedde17aa":
+        "loader-$-@20251202-$7033eef, HiBy USB DFU Tool 1.3.9 JL/jl_firmware_upgrade_x86.dll, "
+        "byte-identical to what that tool uploaded in the W4 CYAN capture",
 }
 # Loaders that may only be tried with the read-only `jl_update.py info --loader FILE`, never for flashing.
 EXPERIMENTAL_LOADERS = {
@@ -28,6 +34,8 @@ EXPERIMENTAL_LOADERS = {
 }
 LOAD_ADDR = 0x103000
 UPLOAD_BLOCK = 0x200
+MAX_JLFV_ENTRIES = 16
+VERSION_PREFIX = 4        # the 'version' entry starts with 4 bytes of unknown meaning, then the text
 MAX_UPLOAD = 0x11F100 - LOAD_ADDR     # loader RAM area, from the SDK's maskrom_stubs.ld
 
 
@@ -99,6 +107,8 @@ def pe_resource(pe, type_name, res_id):
             raise LoaderError(f"DLL has no {type_name} resource {res_id:#x}")
         rva, size = struct.unpack_from("<II", pe, base + lang)
         o = off(rva)
+        if o + size > len(pe):
+            raise LoaderError(f"{type_name} resource {res_id:#x} runs past the end of the DLL")
         return bytes(pe[o:o + size])
     except (struct.error, IndexError, UnicodeDecodeError):
         raise LoaderError("damaged or unsupported DLL") from None
@@ -125,12 +135,21 @@ def experimental_loader(blob):
 
 
 def _decode_jlfv(inner):
+    try:
+        return _decode_jlfv_entries(inner)
+    except (struct.error, IndexError):
+        raise LoaderError("loader container is truncated or damaged") from None
+
+
+def _decode_jlfv_entries(inner):
     hdr = lfsr_xor(inner[:32], 0xFFFF)
     if hdr[:4] != b"JLFV":
         raise LoaderError("LOADER resource is not a JLFV container")
     count = _u32(hdr, 12)
+    if count > MAX_JLFV_ENTRIES:
+        raise LoaderError(f"loader container claims {count} entries; refusing a format this tool doesn't know")
     entries = {}
-    for i in range(min(count, 16)):
+    for i in range(count):
         e = lfsr_xor(inner[32 + 32 * i:64 + 32 * i], 0xFFFF)
         _, crc, o, length, _ = struct.unpack_from("<HHIII", e)
         name = e[16:].split(b"\0", 1)[0].decode("ascii", "replace")
@@ -140,16 +159,16 @@ def _decode_jlfv(inner):
         entries[name] = body
     if "data" not in entries:
         raise LoaderError("loader container has no 'data' entry")
-    version = entries.get("version", b"")[4:].split(b"\0", 1)[0].decode("ascii", "replace")
+    version = entries.get("version", b"")[VERSION_PREFIX:].split(b"\0", 1)[0].decode("ascii", "replace")
     return Loader(entries["data"], version)
 
 
-def loader_for_chip(dll, chip, allow_unknown=False):
+def loader_for_chip(dll, chip):
     if chip not in CHIP_LOADERS:
         raise LoaderError(f"chip {chip} is not supported (known: {', '.join(CHIP_LOADERS)})")
     _, res_id = CHIP_LOADERS[chip]
     ld = decode_loader_resource(pe_resource(dll, "LOADER", res_id))
-    if not allow_unknown and ld.sha256 not in KNOWN_LOADERS:
+    if ld.sha256 not in KNOWN_LOADERS:
         raise LoaderError(f"the {chip} loader in this DLL ({ld.version}) is not the one this tool was "
                           f"checked against; refusing to use it")
     return ld

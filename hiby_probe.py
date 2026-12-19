@@ -26,7 +26,7 @@ USBDEVFS_RELEASEINTERFACE = 0x80045510   # _IOR('U', 16, unsigned int)
 USBDEVFS_IOCTL = 0xC0105512              # _IOWR('U', 18, struct usbdevfs_ioctl)
 USBDEVFS_CONNECT = 0x5517                # _IO('U', 23)
 USBDEVFS_DISCONNECT_CLAIM = 0x8108551B   # _IOR('U', 27, struct usbdevfs_disconnect_claim)
-USAGE_PAGE_FF32 = b"\x06\x32\xff"
+CONTROL_DESC_START = b"\x06\x32\xff\x09\x03"   # Usage Page FF32, Usage 3: HiBy's match key
 assert struct.calcsize("P") == 8, "struct layout below assumes a 64-bit kernel/Python"
 
 # ---- device table recovered from hibydfutools.exe (hiby_hid devices only) ---------
@@ -147,7 +147,7 @@ def candidate_interfaces(dev):
     """HID interfaces to try: those whose report descriptor (sysfs) has usage page FF32, else the
     HID interfaces left without a kernel driver."""
     hid = [it for it in dev["ifaces"] if it["cls"] == 3]
-    ff32 = [it["num"] for it in hid if it.get("rdesc") and USAGE_PAGE_FF32 in it["rdesc"]]
+    ff32 = [it["num"] for it in hid if it.get("rdesc") and it["rdesc"].startswith(CONTROL_DESC_START)]
     return ff32 or [it["num"] for it in hid if it["driver"] is None]
 
 
@@ -269,7 +269,7 @@ def probe(dev, ifnum_override=None):
             rd = get_report_descriptor(usb, ifnum)
             print(f"   interface {ifnum} report descriptor ({len(rd)} bytes): {hexdump(rd)}")
             print(f"     {describe_report_descriptor(rd)}")
-            if b"\x06\x32\xff" in rd or ifnum_override is not None:
+            if rd.startswith(CONTROL_DESC_START) or ifnum_override is not None:
                 target = ifnum
         if target is None:
             target = candidates[0]

@@ -3,6 +3,9 @@ import os
 import random
 import struct
 
+from unittest import mock
+
+from jldfu import loader as _loader
 from jldfu.crypto import crc16, lfsr_xor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -32,7 +35,8 @@ def _file_entry(name, addr, length, attr=0):
     return lfsr_xor(e, 0xFFFF)
 
 
-def build_image(product="AC792N_TEST", size=0x8000, seed=1, isd_off=0x1000, isd_len=0x2D3):
+def build_image(product="AC792N_TEST", size=0x8000, seed=1, isd_off=0x1000, isd_len=0x2D3, key_mac=0xFFF000,
+                head=0x5000):
     """A flash.bin-like image: header with product ID, file table, isd_config, trailer."""
     rnd = random.Random(seed)
     img = bytearray(rnd.randbytes(size))
@@ -40,7 +44,7 @@ def build_image(product="AC792N_TEST", size=0x8000, seed=1, isd_off=0x1000, isd_
     img[4:8] = b"0.01"
     img[0x10:0x20] = product.encode().ljust(16, b"\xff")
     table = [("uboot.boot", 0xA0, 0x400), ("isd_config.ini", isd_off, isd_len),
-             ("app_dir_head", 0x5000, 0xFFFFFFFF), ("key_mac", 0xFFF000, 0x1000)]
+             ("app_dir_head", head, 0xFFFFFFFF), ("key_mac", key_mac, 0x1000)]
     for i, (name, addr, length) in enumerate(table):
         img[0x20 + 32 * i:0x40 + 32 * i] = _file_entry(name, addr, length)
     img[0xA0:0xC0] = b"\x01" * 32            # not a valid entry name: ends the table
@@ -133,3 +137,11 @@ def build_pe_with_resource(type_name, res_id, payload):
     pe[sec:sec + 8] = b".rsrc\0\0\0"
     struct.pack_into("<IIII", pe, sec + 8, len(rs), rsrc_rva, len(rs), raw_off)
     return bytes(pe) + bytes(rs)
+
+
+TEST_LOADER = _loader.Loader(bytes(range(256)) * 0x78, "loader-$-@20990101-$test")
+
+
+def pin_test_loader():
+    """Treat TEST_LOADER as a known loader, the way HiBy's real one is pinned."""
+    return mock.patch.dict(_loader.KNOWN_LOADERS, {TEST_LOADER.sha256: "test loader"})

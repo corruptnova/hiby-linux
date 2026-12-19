@@ -150,5 +150,13 @@ class MatchesOfficialTool(unittest.TestCase):
             self.assertEqual(g, w, f"operation {i}")
 
 
+
+class VerifiedLayoutOnly(unittest.TestCase):
+    def test_app_dir_head_other_than_verified_is_refused(self):
+        img = S.build_image(product="AC792N_TEST", size=0x9000, head=0x6000)
+        with self.assertRaisesRegex(plan.PlanError, "app_dir_head"):
+            plan.build_layout(ufw.parse_ufw(S.build_ufw(image=img)))
+
+
 if __name__ == "__main__":
     unittest.main()

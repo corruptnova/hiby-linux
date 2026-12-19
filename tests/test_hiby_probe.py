@@ -70,5 +70,14 @@ class Main(unittest.TestCase):
         self.assertIn("busy", " ".join(str(c) for c in p.call_args_list))
 
 
+
+class ProbeMatch(unittest.TestCase):
+    def test_ff32_elsewhere_in_descriptor_is_not_a_match(self):
+        dev = dict(ifaces=[dict(num=3, cls=3, driver="usbhid",
+                                rdesc=bytes.fromhex("050c0901a101150026ff0085070632ff750895018142c0")),
+                           dict(num=4, cls=3, driver="usbhid", rdesc=W4_130_CONTROL_DESC)])
+        self.assertEqual(hiby_probe.candidate_interfaces(dev), [4])
+
+
 if __name__ == "__main__":
     unittest.main()

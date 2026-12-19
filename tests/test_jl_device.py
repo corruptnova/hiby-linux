@@ -181,9 +181,6 @@ class AgainstFakeLoader(unittest.TestCase):
         self.assertEqual(d.read_info()[4 + 0x10:4 + 0x1B], b"AC792N_TEST")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class ShortReplies(unittest.TestCase):
     """A reply shorter than requested must be a JlError, never a crash in the cipher code."""
@@ -224,3 +221,7 @@ class RunApp(unittest.TestCase):
         d.session = crypto.Session(SEED)
         with self.assertRaises(TransportError):
             d.run_app(2000)
+
+
+if __name__ == "__main__":
+    unittest.main()

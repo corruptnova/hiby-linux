@@ -115,5 +115,34 @@ class SessionCrypto(unittest.TestCase):
             self.s.encrypt(b"\x00" * 20)
 
 
+
+class ReviewFixes(unittest.TestCase):
+    def test_aes_found_under_cryptodome_name(self):
+        # Debian/Ubuntu python3-pycryptodome and pip pycryptodomex install as "Cryptodome"
+        sentinel = object()
+
+        def importer(name):
+            if name.startswith("Crypto."):
+                raise ImportError(name)
+            return sentinel if name == "Cryptodome.Cipher.AES" else None
+        self.assertIs(crypto._load_aes(importer), sentinel)
+
+    def test_aes_missing_everywhere(self):
+        def importer(name):
+            raise ImportError(name)
+        self.assertIsNone(crypto._load_aes(importer))
+
+    def test_from_handshake_names_the_bad_input(self):
+        reply = crypto.decode_plain_reply(F5_REPLY_RAW)
+        with self.assertRaisesRegex(ValueError, "nonce"):
+            crypto.Session.from_handshake(HOST_NONCE[:7], reply)
+        with self.assertRaisesRegex(ValueError, "reply"):
+            crypto.Session.from_handshake(HOST_NONCE, reply[:0x84])
+
+    def test_xor_refuses_mismatched_lengths(self):
+        with self.assertRaises(ValueError):
+            crypto._xor(bytes(16), bytes(8))
+
+
 if __name__ == "__main__":
     unittest.main()

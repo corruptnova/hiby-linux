@@ -186,9 +186,6 @@ class ListCmd(unittest.TestCase):
         self.assertIn("4c4a:2942", out)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class AfterFlash(unittest.TestCase):
     def test_version_readback_error_does_not_fail_a_good_flash(self):
@@ -311,3 +308,26 @@ class ExperimentalLoader(unittest.TestCase):
         with self.assertRaises(SystemExit):
             with contextlib.redirect_stderr(io.StringIO()):
                 cli.main(["flash", "--loader", "sdk.bin", "fw.ufw"], self._env())
+
+
+class FailureMessages(unittest.TestCase):
+    def test_refusal_says_nothing_was_written(self):
+        env = FakeEnv(fake=FakeJl(product="AC792N_W4_CYAN"))
+        code, out = run(env, "flash", "--yes", "fw.ufw")
+        self.assertEqual(code, 1)
+        self.assertIn("Nothing was written", out)
+        self.assertNotIn("finish the update", out)
+
+    def test_failure_after_erase_says_incomplete_and_run_again(self):
+        from jldfu import flasher
+        env = FakeEnv()
+        with mock.patch.object(cli.flasher, "flash",
+                               side_effect=flasher.FlashError("USB transfer failed", flash_changed=True)):
+            code, out = run(env, "flash", "--yes", "fw.ufw")
+        self.assertEqual(code, 1)
+        self.assertIn("incomplete", out)
+        self.assertIn("Run the same command again", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
