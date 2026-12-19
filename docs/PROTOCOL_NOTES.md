@@ -324,6 +324,8 @@ Verified offline against `captures/w4-cyan-dac-1.30-upgrade.pcap` with `tools/jl
   `crc_key = CRC16-XMODEM(seed)`; `key = jl_lfsr(AES128_ECB(b"jielikeji2010ipo", seed), 0x1124, addr=0x2020)`.
   Per 16-B block at address A: `IV(A)` = 4 words: `v=A; repeat 4: c=CRC16(v as LE32); v=(c<<16|c)^0x20201124`.
   Reply: `AES-CBC-decrypt(key, IV(A))` then `jl_lfsr(·, crc_key, A)`. Data out: inverse (lfsr then encrypt).
+  The CBC is one block at a time, each with its own IV(A), with no chaining between blocks. It is
+  equivalent to AES-ECB on block XOR IV(A).
   A = flash address for FB 04 payloads, 0 for command replies.
 - Strings in the DLL: hex XOR `52 A4 69 F3 E6 ED DA 95 0B 37 4F BF 7E FC F8 F0`.
 
@@ -469,6 +471,12 @@ and doc.zh-jieli.com/Tools/zh-cn/dev_tools/forced_upgrade/.
   the W4's isd_config is 0x9000 bytes, RAM 0x103000–0x10C000, inside the loader area that ends at
   0x11F100. `jl_update.py info --loader FILE` can try it read-only; its hash is pinned in
   `loader.EXPERIMENTAL_LOADERS`, and `flash` has no such option.
+  Tried on the real W4 on 2026-12-19, read-only. The 72-block upload, the read-back and the jump all worked,
+  and F5 01 returned 256 bytes that decode with the no-session scheme. The FC 0A reply was a normal 16
+  bytes, but it deciphers to garbage with our session keys. So the newer loader keeps the command
+  framing and handshake but derives its session keys or reply cipher differently. Supporting it would
+  mean reverse engineering a host tool that knows the new scheme, such as the SDK's isd_download.exe
+  (the ROM stub table lists SM4 and PBKDF2-HMAC-SM3).
 
 ### W4 DAC firmware 1.30 on real hardware (2026-12-18, `jl_update.py`)
 - 1.30 changed the DAC's USB layout: interfaces 0–2 audio, **#3 vendor HID (usage page FF32,
