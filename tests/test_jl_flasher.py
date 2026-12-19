@@ -1,6 +1,8 @@
+import struct
 import unittest
+from unittest import mock
 
-from jldfu import device, flasher, loader, plan, ufw
+from jldfu import crypto, device, flasher, loader, plan, ufw
 from tests import jl_samples as S
 from tests.fake_jl import KEY_MAC, FakeJl, old_firmware
 
@@ -8,9 +10,19 @@ from tests.fake_jl import KEY_MAC, FakeJl, old_firmware
 def setup(product="AC792N_TEST", **fake_args):
     f = ufw.parse_ufw(S.build_ufw(image=S.build_image(product="AC792N_TEST", size=0x8000),
                                   resources=[("LOGOPACKRES", 0x20000, 0x8000, bytes(range(256)) * 35)]))
-    upload = loader.upload_image(bytes(range(256)) * 0x78, f.isd_config)
     fake = FakeJl(product=product, **fake_args)
-    return f, upload, fake, device.Device(fake)
+    return f, S.TEST_LOADER, fake, device.Device(fake)
+
+
+_pin = S.pin_test_loader()
+
+
+def setUpModule():
+    _pin.start()
+
+
+def tearDownModule():
+    _pin.stop()
 
 
 def touched(fake):
@@ -28,7 +40,8 @@ class Flash(unittest.TestCase):
         self.assertEqual(bytes(fake.flash[lay.end:len(old)]), old[lay.end:], "past the end: untouched")
         self.assertEqual(set(fake.flash[len(old):KEY_MAC]), {0xFF})
         self.assertEqual(bytes(fake.flash[KEY_MAC:]), fake.key_mac)
-        self.assertEqual(bytes(fake.ram[:len(upload)]), upload)
+        blob = loader.upload_image(upload.data, f.isd_config)
+        self.assertEqual(bytes(fake.ram[:len(blob)]), blob)
         self.assertEqual(fake.config, f.isd_config[:32])
         self.assertEqual(fake.rebooted_with, 2000)
         self.assertEqual(info.product_id, "AC792N_TEST")
@@ -114,9 +127,6 @@ class Probe(unittest.TestCase):
         self.assertIsNone(fake.rebooted_with)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class Robustness(unittest.TestCase):
     def test_short_reply_mid_flash_is_a_flash_error(self):
@@ -173,3 +183,105 @@ class Robustness(unittest.TestCase):
         f, upload, fake, dev = setup()
         flasher.probe(dev, upload, f.isd_config)
         self.assertEqual(fake.ops("read"), [("read", 0, 0x4000)])
+
+
+class ReviewFixes(unittest.TestCase):
+    def test_refusal_before_erase_says_flash_unchanged(self):
+        f, upload, fake, dev = setup(product="AC792N_W4_CYAN")
+        with self.assertRaises(flasher.FlashError) as cm:
+            flasher.flash(dev, f, upload)
+        self.assertFalse(cm.exception.flash_changed)
+
+    def test_usb_failure_after_first_erase_is_a_flash_error_marked_incomplete(self):
+        from jldfu.transport import TransportError
+        f, upload, fake, dev = setup()
+        orig = fake.execute
+
+        def execute(cdb, data_out=None, data_in_len=0, timeout=None):
+            if len(fake.ops("write")) >= 10:
+                raise TransportError("cable pulled")
+            return orig(cdb, data_out, data_in_len, timeout)
+        fake.execute = execute
+        with self.assertRaises(flasher.FlashError) as cm:
+            flasher.flash(dev, f, upload)
+        self.assertTrue(cm.exception.flash_changed)
+
+    def test_verify_failure_is_marked_incomplete(self):
+        f, upload, fake, dev = setup()
+        fake.corrupt_write_at = 0x20010
+        with self.assertRaises(flasher.FlashError) as cm:
+            flasher.flash(dev, f, upload)
+        self.assertTrue(cm.exception.flash_changed)
+
+    def test_never_touches_last_sector_even_if_file_claims_key_mac_elsewhere(self):
+        img = S.build_image(product="AC792N_TEST", size=0x8000, key_mac=0x2000000)
+        f = ufw.parse_ufw(S.build_ufw(image=img, resources=[("RES", 0xFFE000, 0x2000, b"r" * 0x1800)]))
+        fake = FakeJl(product="AC792N_TEST")
+        with self.assertRaisesRegex(flasher.FlashError, "key_mac"):
+            flasher.flash(device.Device(fake), f, S.TEST_LOADER)
+        self.assertEqual(touched(fake), [])
+
+    def test_guard_catches_a_plan_bug(self):
+        f, upload, fake, dev = setup()
+        real = plan.flash_ops
+        with mock.patch.object(plan, "flash_ops",
+                               side_effect=lambda lay, n: real(lay, n) + [plan.Erase(0xFFF000, 0x1000)]):
+            with self.assertRaisesRegex(flasher.FlashError, "key_mac"):
+                flasher.flash(dev, f, upload)
+        self.assertEqual(touched(fake), [])
+
+
+class ProductIdText(unittest.TestCase):
+    def test_any_trailing_mix_of_ff_and_nul_is_padding(self):
+        self.assertEqual(ufw.product_text(b"AC792N_TEST\xff\x00\xff\x00\xff"), "AC792N_TEST")
+        self.assertEqual(ufw.product_text(b"AC792N_TEST\x00\x00\x00\x00\x00"), "AC792N_TEST")
+
+    def test_unreadable_is_empty(self):
+        self.assertEqual(ufw.product_text(b"\x80\x81"), "")
+        self.assertEqual(ufw.product_text(b"\xff" * 16), "")
+
+    def test_device_marker_with_mixed_padding_matches_file(self):
+        f, upload, fake, dev = setup()
+        fake.flash[0:0x6000] = b"\xff" * 0x6000
+        m = bytearray(plan.marker("AC792N_TEST"))
+        m[0x14 + 11] = 0xFF                      # odd padding right after the name
+        struct.pack_into("<H", m, 4, crypto.crc16(bytes(m[6:])))
+        fake.flash[0x80:0x80 + len(m)] = m
+        info = flasher.flash(dev, f, upload)
+        self.assertEqual(info.product_id, "AC792N_TEST")
+
+
+class LoaderPin(unittest.TestCase):
+    """The pinned-loader rule is enforced by flash() itself, not only by the command line."""
+
+    def test_flash_refuses_an_unknown_loader_before_any_usb(self):
+        f, _, fake, dev = setup()
+        with self.assertRaisesRegex(flasher.FlashError, "loader"):
+            flasher.flash(dev, f, loader.Loader(b"x" * 512, "loader-$-@unknown"))
+        self.assertEqual(fake.log, [])
+
+    def test_flash_refuses_an_experimental_loader(self):
+        f, _, fake, dev = setup()
+        exp = loader.Loader(b"e" * 512, "loader-$-@experimental")
+        with mock.patch.dict(loader.EXPERIMENTAL_LOADERS, {exp.sha256: "test"}):
+            with self.assertRaisesRegex(flasher.FlashError, "loader"):
+                flasher.flash(dev, f, exp)
+        self.assertEqual(fake.log, [])
+
+    def test_probe_may_use_an_experimental_loader(self):
+        f, _, fake, dev = setup()
+        exp = loader.Loader(bytes(range(255, -1, -1)) * 2, "loader-$-@experimental")
+        with mock.patch.dict(loader.EXPERIMENTAL_LOADERS, {exp.sha256: "test"}):
+            info = flasher.probe(dev, exp, f.isd_config)
+        self.assertEqual(info.product_id, "AC792N_TEST")
+        self.assertEqual(bytes(fake.ram[:len(exp.data)]), exp.data)
+
+    def test_probe_refuses_an_unknown_loader(self):
+        f, _, fake, dev = setup()
+        with self.assertRaisesRegex(flasher.FlashError, "loader"):
+            flasher.probe(dev, loader.Loader(b"x" * 512, "?"), f.isd_config)
+        self.assertEqual(fake.log, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

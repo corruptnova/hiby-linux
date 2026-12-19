@@ -267,5 +267,64 @@ class AbortTimeoutTests(unittest.TestCase):
         self.assertEqual(timeouts[0], up.settings.read_timeout_s)
 
 
+class InputRobustness(unittest.TestCase):
+    def test_stray_report_with_other_id_is_ignored_at_connect(self):
+        dev = FakeQccDevice(0, version=(1, 30, 1))
+        orig = dev.on_feature
+
+        def on_feature(data):
+            if data[2] == p.HID_CMD_CONNECTION_REQ:
+                dev.queue.append(bytes([0x02, 0x07, 0x09]) + bytes(dev.input_len - 3))   # e.g. a media key
+            return orig(data)
+        dev.on_feature = on_feature
+        up, _ = make(dev)
+        self.assertEqual(up.query_version(), (1, 30, 1))
+
+    def test_endless_empty_reports_time_out_overall(self):
+        clock = FakeClock()
+
+        class Chatty:
+            input_len = output_len = feature_len = 64
+            reads = 0
+
+            def set_feature(self, data):
+                pass
+
+            def write(self, data):
+                pass
+
+            def read(self, timeout):
+                Chatty.reads += 1
+                if Chatty.reads > 1000:
+                    raise AssertionError("no overall deadline: still reading")
+                clock.now += 1.0
+                return bytes([0x06, 0x00]) + bytes(62)        # empty report, decodes to nothing
+
+            def close(self):
+                pass
+
+        up = Upgrader(lambda: Chatty(), None, sleep=clock.sleep, clock=clock.monotonic)
+        with self.assertRaisesRegex(UpgradeError, "no response"):
+            up.query_version()
+
+
+class MidTransferDrop(unittest.TestCase):
+    def test_usb_drop_during_transfer_commits_nothing(self):
+        dev = FakeQccDevice(len(IMAGE), block=1000)
+        orig = dev.on_output
+
+        def on_output(data):
+            if data[2] == p.DATA and len(dev.chunks) >= 5:
+                dev.transport.alive = False
+                raise OSError(19, "No such device")
+            return orig(data)
+        dev.on_output = on_output
+        up, _ = make(dev)
+        with self.assertRaises(OSError):
+            up.upgrade(IMAGE)
+        self.assertFalse(dev.committed)
+        self.assertNotIn(p.TRANSFER_COMPLETE_RES, dev.opcodes_sent())
+
+
 if __name__ == "__main__":
     unittest.main()

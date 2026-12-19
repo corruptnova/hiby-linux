@@ -26,6 +26,10 @@ POWER_BUTTON_RESTART = ("Press and hold the power button for about 10 seconds to
                         "  (unplugging is not enough: the battery keeps the chip running).")
 EXPERIMENTAL_RESTART = ("Before flashing, press and hold the power button for about 10 seconds, then run\n"
                         "  enter-dfu again, so the flash starts from a clean bootloader instead of this loader.")
+NOTHING_WRITTEN = ("Nothing was written to the W4's flash and its firmware is unchanged. To leave update mode,\n"
+                   "  press and hold the power button for about 10 seconds.")
+FLASH_INCOMPLETE = ("The flash is incomplete and the W4 stays in update mode. Run the same command again to\n"
+                    "  finish the update, or use HiBy's tool. Don't restart the W4 until an update has completed.")
 STILL_IN_UPDATE_MODE = ("The W4 stays in update mode. Run the same command again to finish the update\n"
                         "  (or use HiBy's tool). To leave update mode without updating, press and hold\n"
                         "  the power button for about 10 seconds.")
@@ -270,7 +274,7 @@ def cmd_info(args, env):
         dev = device.Device(_wrap(t, args))
         _check_inquiry(dev, f.chip)
         try:
-            info = flasher.probe(dev, loader.upload_image(ld.data, f.isd_config), f.isd_config,
+            info = flasher.probe(dev, ld, f.isd_config,
                                  log=lambda m: _say(env, f"  {m}"))
         except (flasher.FlashError, TransportError, CommandFailed, loader.LoaderError) as e:
             if experimental:
@@ -296,7 +300,7 @@ def cmd_flash(args, env):
     dll = _dll_path(env, args)
     ld = _loader(env, dll, f.chip)
     _say(env, f"loader : {ld.version} from {dll}")
-    upload = loader.upload_image(ld.data, f.isd_config)
+    loader.upload_image(ld.data, f.isd_config)      # dry run too: the upload must fit the loader RAM
     if args.dry_run:
         _say(env, "dry run: nothing was sent to the device")
         return 0
@@ -312,11 +316,13 @@ def cmd_flash(args, env):
             _say(env, "cancelled, nothing was sent")
             return 1
         try:
-            info = flasher.flash(dev, f, upload, progress=_progress(env), log=lambda m: _say(env, f"  {m}"))
+            info = flasher.flash(dev, f, ld, progress=_progress(env), log=lambda m: _say(env, f"  {m}"))
         except flasher.RestartFailed as e:
             raise CliError(f"{e}.\n  {POWER_BUTTON_RESTART}") from None
-        except (flasher.FlashError, TransportError, CommandFailed) as e:
-            raise CliError(f"{e}\n  {STILL_IN_UPDATE_MODE}") from None
+        except flasher.FlashError as e:
+            raise CliError(f"{e}\n  {FLASH_INCOMPLETE if e.flash_changed else NOTHING_WRITTEN}") from None
+        except (TransportError, CommandFailed) as e:
+            raise CliError(f"{e}\n  {NOTHING_WRITTEN}") from None
     _say(env, f"done: {info.product_id} flashed and verified; waiting for the W4 to restart")
     try:
         dacs = env.wait(env.find_dacs, 30)

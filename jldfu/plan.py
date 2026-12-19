@@ -25,6 +25,8 @@ HEAD_LEN = 0x20
 MARKER_OFFSET = 0x80
 MARKER_LEN = 0x4C
 MARKER_MAGIC = 0x20251105
+# app_dir_head decides where the markers and the boot area go; only this value was seen in a capture
+VERIFIED_HEAD = 0x5000
 # 8 bytes the DLL writes over the image trailer (image end - 16); a constant built when the DLL loads
 TOOL_STAMP = b"dll\x0020\x00\xff"
 
@@ -75,8 +77,8 @@ def build_layout(ufw):
     image[-16:-8] = TOOL_STAMP
     head = ufw.image_files["app_dir_head"].addr
     key_mac = ufw.image_files["key_mac"].addr
-    if head % SECTOR or head + SECTOR > len(image):
-        raise PlanError(f"unexpected app_dir_head address {head:#x}")
+    if head != VERIFIED_HEAD or head + SECTOR > len(image):
+        raise PlanError(f"app_dir_head at {head:#x}; this tool was only verified with {VERIFIED_HEAD:#x}")
     spans = [(0, len(image), "flash image")]
     for r in ufw.resources:
         if len(r.data) > r.region_size:

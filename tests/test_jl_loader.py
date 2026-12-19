@@ -58,8 +58,14 @@ class ForChip(unittest.TestCase):
         pe = S.build_pe_with_resource("LOADER", 0x7A, S.build_jlfv(b"x" * 512))
         with self.assertRaisesRegex(loader.LoaderError, "not the one"):
             loader.loader_for_chip(pe, "AC792N")
-        got = loader.loader_for_chip(pe, "AC792N", allow_unknown=True)
-        self.assertEqual(got.data, b"x" * 512)
+        sha = loader.Loader(b"x" * 512, "").sha256
+        with mock.patch.dict(loader.KNOWN_LOADERS, {sha: "test"}):
+            self.assertEqual(loader.loader_for_chip(pe, "AC792N").data, b"x" * 512)
+
+    def test_no_way_to_bypass_the_pin(self):
+        pe = S.build_pe_with_resource("LOADER", 0x7A, S.build_jlfv(b"x" * 512))
+        with self.assertRaises(TypeError):
+            loader.loader_for_chip(pe, "AC792N", allow_unknown=True)
 
 
 @unittest.skipUnless(S.have(S.DLL), "HiBy jl_firmware_upgrade_x86.dll not found")
@@ -70,9 +76,6 @@ class RealDll(unittest.TestCase):
         self.assertEqual(got.version, "loader-$-@20251202-$7033eef")
         self.assertIn(hashlib.sha256(got.data).hexdigest(), loader.KNOWN_LOADERS)
 
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class LoaderFiles(unittest.TestCase):
@@ -110,3 +113,30 @@ class RealSdkLoader(unittest.TestCase):
         self.assertEqual(len(got.data), 0x8C00)
         self.assertIn(got.sha256, loader.EXPERIMENTAL_LOADERS)
         self.assertNotIn(got.sha256, loader.KNOWN_LOADERS)
+
+
+class Robustness(unittest.TestCase):
+    def test_truncated_bare_container_is_a_loader_error(self):
+        blob = S.build_jlfv(b"x" * 512, outer=False)
+        for n in (8, 20, 40, 70):
+            with self.subTest(n=n), self.assertRaises(loader.LoaderError):
+                loader.decode_loader_file(blob[:n])
+
+    def test_too_many_entries_refused(self):
+        from jldfu.crypto import lfsr_xor
+        blob = bytearray(S.build_jlfv(b"x" * 512, outer=False))
+        hdr = bytearray(lfsr_xor(bytes(blob[:32]), 0xFFFF))
+        hdr[12:16] = (17).to_bytes(4, "little")
+        blob[:32] = lfsr_xor(bytes(hdr), 0xFFFF)
+        with self.assertRaisesRegex(loader.LoaderError, "17"):
+            loader.decode_loader_file(bytes(blob))
+
+    def test_resource_past_end_of_dll(self):
+        pe = bytearray(S.build_pe_with_resource("LOADER", 0x7A, b"payload!"))
+        pe[0x200 + 0x48 + 4:0x200 + 0x48 + 8] = (0x100000).to_bytes(4, "little")   # data entry size
+        with self.assertRaisesRegex(loader.LoaderError, "past the end"):
+            loader.pe_resource(bytes(pe), "LOADER", 0x7A)
+
+
+if __name__ == "__main__":
+    unittest.main()

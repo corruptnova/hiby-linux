@@ -94,5 +94,13 @@ class RealStandardUfw(unittest.TestCase):
         self.assertEqual(f.chip, "AC792N")
 
 
+
+class IsdConfigSize(unittest.TestCase):
+    def test_isd_config_shorter_than_32_bytes_refused(self):
+        img = S.build_image(product="AC792N_TEST", isd_len=16)
+        with self.assertRaisesRegex(ufw.UfwError, "isd_config"):
+            ufw.parse_ufw(S.build_ufw(image=img))
+
+
 if __name__ == "__main__":
     unittest.main()

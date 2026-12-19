@@ -167,9 +167,6 @@ class Discovery(unittest.TestCase):
             self.assertEqual(dacmode.find_dacs(root), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class StaleDac(FakeDac):
     """The first GET_REPORT after each SET_REPORT still returns the previous reply."""
@@ -202,3 +199,60 @@ class StaleReplies(unittest.TestCase):
         self.assertEqual(h.protocol, 1)
         self.assertEqual(h.info(dacmode.KEY_NAME), "HiBy W4 CYAN")
         self.assertEqual(h.info(dacmode.KEY_VERSION), "1.30")
+
+
+W4_100_CONTROL_DESC = bytes.fromhex("0632ff0903a10185050900750895 3db20201c0".replace(" ", ""))
+DECOY_DESC = bytes.fromhex("050c0901a101150026ff0085070632ff750895018142c0")   # 06 32 ff, but not as the top-level page
+
+
+class ControlInterfaceMatch(unittest.TestCase):
+    def _root(self, root, desc3, desc4=None):
+        Discovery()._device(root, [(3, "03", "usbhid", desc3)] + ([(4, "03", "usbhid", desc4)] if desc4 else []))
+
+    def test_firmware_100_descriptor_matches_when_bound(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._root(root, W4_100_CONTROL_DESC)
+            self.assertEqual([d.interface for d in dacmode.find_dacs(root)], [3])
+
+    def test_ff32_bytes_elsewhere_do_not_match(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._root(root, DECOY_DESC, W4_130_CONTROL_DESC)
+            self.assertEqual([d.interface for d in dacmode.find_dacs(root)], [4])
+
+    def test_half_gone_device_is_skipped(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._root(root, W4_130_CONTROL_DESC)
+            os.remove(os.path.join(root, "1-4", "devnum"))
+            self.assertEqual(dacmode.find_dacs(root), [])
+
+
+class ReportSize(unittest.TestCase):
+    def test_payload_too_long_refused(self):
+        with self.assertRaises(ValueError):
+            dacmode.build_report(dacmode.CMD_INFO, b"x" * 56)
+        self.assertEqual(len(dacmode.build_report(dacmode.CMD_INFO, b"x" * 55)), dacmode.REPORT_LEN)
+
+
+class LateVersionReply(FakeDac):
+    """Ignores the first protocol-version query, as a busy device might."""
+
+    def __init__(self):
+        super().__init__(version=2)
+        self.ignored = False
+
+    def control(self, rtype, req, value, index, data_or_len=0, timeout_ms=1000):
+        if rtype == 0x21 and bytes(data_or_len)[1:5] == bytes([6, 0, 0, 0]) and not self.ignored:
+            self.ignored = True
+            self.sent.append(bytes(data_or_len))
+            return len(data_or_len)
+        return super().control(rtype, req, value, index, data_or_len, timeout_ms)
+
+
+class Detection(unittest.TestCase):
+    def test_late_version_reply_still_detects_v2(self):
+        h = dacmode.HibyHid(LateVersionReply().control, 3)
+        self.assertEqual(h.protocol, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

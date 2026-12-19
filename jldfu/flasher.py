@@ -13,7 +13,8 @@ from dataclasses import dataclass
 
 from . import plan
 from .crypto import crc16
-from .loader import CHIP_LOADERS, LOAD_ADDR, UPLOAD_BLOCK
+from .ufw import product_text
+from .loader import CHIP_LOADERS, EXPERIMENTAL_LOADERS, KNOWN_LOADERS, LOAD_ADDR, UPLOAD_BLOCK, LoaderError, upload_image
 from .device import JlError
 from .transport import CommandFailed, TransportError
 
@@ -25,11 +26,19 @@ RUN_APP_DELAY_MS = 2000
 
 
 class FlashError(RuntimeError):
-    pass
+    """flash_changed is False when the device's flash was not touched (refused before the first
+    erase), True once erasing started: the update is then incomplete until a run succeeds."""
+
+    def __init__(self, message, flash_changed=False):
+        super().__init__(message)
+        self.flash_changed = flash_changed
 
 
 class RestartFailed(FlashError):
     """Everything was written and verified, but the run-app command did not reach the device."""
+
+    def __init__(self, message):
+        super().__init__(message, flash_changed=True)
 
 
 @dataclass(frozen=True)
@@ -49,13 +58,7 @@ def _say(log, msg):
         log(msg)
 
 
-def _ascii(b):
-    b = b.rstrip(b"\xff").rstrip(b"\0")
-    try:
-        s = b.decode("ascii")
-    except UnicodeDecodeError:
-        return ""
-    return s if s.isprintable() else ""
+_ascii = product_text
 
 
 def marker_product(data):
@@ -121,8 +124,19 @@ def _start(dev, upload, isd_config, log):
     return info
 
 
-def probe(dev, upload, isd_config, log=None):
-    """Start the loader and read what is on the device. Writes nothing to flash."""
+def _upload_for(ld, isd_config, allowed, what):
+    if ld.sha256 not in allowed:
+        raise FlashError(f"loader {ld.version or '?'} is not one this tool may use for {what}")
+    try:
+        return upload_image(ld.data, isd_config)
+    except LoaderError as e:
+        raise FlashError(str(e)) from None
+
+
+def probe(dev, ld, isd_config, log=None):
+    """Start the loader and read what is on the device. Writes nothing to flash. Experimental
+    loaders are allowed here, and only here."""
+    upload = _upload_for(ld, isd_config, {**KNOWN_LOADERS, **EXPERIMENTAL_LOADERS}, "info")
     try:
         return _start(dev, upload, isd_config, log)
     except JlError as e:
@@ -137,10 +151,13 @@ def _weight(op):
     return 1
 
 
-def flash(dev, ufw, upload, progress=None, log=None):
+def flash(dev, ufw, ld, progress=None, log=None):
+    """Write ufw to the device using loader ld, which must be one of KNOWN_LOADERS."""
     if ufw.chip not in CHIP_LOADERS:
         raise FlashError(f"firmware is for chip {ufw.chip}; only {', '.join(CHIP_LOADERS)} is supported")
+    upload = _upload_for(ld, ufw.isd_config, KNOWN_LOADERS, "flashing")
     layout = plan.build_layout(ufw)
+    changed = False
     try:
         info = _start(dev, upload, ufw.isd_config, log)
         if info.flash_size == 0:
@@ -157,11 +174,13 @@ def flash(dev, ufw, upload, progress=None, log=None):
         if layout.end > info.flash_size:
             raise FlashError("firmware is larger than the device's flash")
         ops = plan.flash_ops(layout, info.buffer_size)
+        _guard_protected(ops, layout, info)
         total = sum(_weight(op) for op in ops)
         done = 0
         _say(log, f"writing {layout.end:#x} bytes of flash ({len(ops)} steps)")
         for op in ops:
             if isinstance(op, plan.Erase):
+                changed = True
                 dev.erase(op.addr, op.size)
             elif isinstance(op, plan.Write):
                 dev.write(op.addr, op.data)
@@ -169,7 +188,7 @@ def flash(dev, ufw, upload, progress=None, log=None):
                 got = dev.crc(op.addr, op.length)
                 if got != op.crc:
                     raise FlashError(f"verify failed at {op.addr:#x}+{op.length:#x}: device CRC {got:04x}, "
-                                     f"expected {op.crc:04x}")
+                                     f"expected {op.crc:04x}", flash_changed=True)
             done += _weight(op)
             if progress:
                 progress(done, total, type(op).__name__.lower())
@@ -180,5 +199,25 @@ def flash(dev, ufw, upload, progress=None, log=None):
             raise RestartFailed(f"all data was written and verified, but the restart command failed "
                                 f"({e})") from None
         return info
-    except JlError as e:
-        raise FlashError(str(e)) from None
+    except FlashError:
+        raise
+    except (JlError, TransportError, CommandFailed) as e:
+        raise FlashError(str(e) or type(e).__name__, flash_changed=changed) from None
+
+
+def _op_end(op):
+    if isinstance(op, plan.Erase):
+        return op.addr + op.size
+    if isinstance(op, plan.Write):
+        return op.addr + len(op.data)
+    return op.addr + op.length
+
+
+def _guard_protected(ops, layout, info):
+    """Last line of defence for the per-device key_mac sector: whatever the .ufw claims, no erase
+    or write may reach the file's key_mac address or the flash's last 4 KB sector."""
+    limit = min(layout.key_mac, info.flash_size - plan.SECTOR)
+    for op in ops:
+        if isinstance(op, (plan.Erase, plan.Write)) and (op.addr < 0 or _op_end(op) > limit):
+            raise FlashError(f"refusing: the plan would touch {op.addr:#x}..{_op_end(op):#x}, at or past "
+                             f"{limit:#x} where the per-device key_mac sector starts")

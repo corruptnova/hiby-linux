@@ -7,13 +7,26 @@
   decode_plain_reply    reply decoding before a session exists (FUN_1010b420)
   Session               F5 01 session keys (FUN_1010b870), per-address IVs (FUN_1010b760),
                         payload/reply cipher (FUN_1010b170)
+
+The session cipher is obfuscation for interoperability, not secrecy: the key comes from a master
+key in the vendor DLL plus values both sides exchange in the clear.
 """
 import binascii
+import importlib
 
-try:
-    from Crypto.Cipher import AES
-except ImportError:                     # pragma: no cover - reported when a session is created
-    AES = None
+
+def _load_aes(import_module=importlib.import_module):
+    """PyCryptodome's AES module. It is "Crypto" when installed by pip as pycryptodome or on Arch,
+    and "Cryptodome" for Debian/Ubuntu's python3-pycryptodome and pip's pycryptodomex."""
+    for name in ("Crypto.Cipher.AES", "Cryptodome.Cipher.AES"):
+        try:
+            return import_module(name)
+        except ImportError:
+            continue
+    return None
+
+
+AES = _load_aes()
 
 MASTER_KEY = b"jielikeji2010ipo"
 IV_SALT = 0x20201124
@@ -55,6 +68,8 @@ def _keystream(key, n):
 
 
 def _xor(a, b):
+    if len(a) != len(b):
+        raise ValueError(f"xor of {len(a)} and {len(b)} bytes")
     return (int.from_bytes(a, "big") ^ int.from_bytes(b, "big")).to_bytes(len(a), "big")
 
 
@@ -112,8 +127,9 @@ def block_ivs(addr, nblocks):
 
 
 class Session:
-    """Keys agreed in the F5 01 handshake. Payloads and replies are ciphered per 16-byte block at
-    address A as AES-128-CBC(key, IV(A)) over (block XOR LFSR(crc_key, A))."""
+    """Keys agreed in the F5 01 handshake. Each 16-byte block at address A is ciphered on its own:
+    AES-128-ECB(key, block XOR LFSR(crc_key, A) XOR IV(A)). The DLL does this as a one-block CBC
+    with IV(A); nothing chains from one block to the next, so it is not CBC over the whole buffer."""
 
     def __init__(self, seed):
         if AES is None:
@@ -129,7 +145,12 @@ class Session:
 
     @classmethod
     def from_handshake(cls, host_nonce, reply):
-        """seed = 8-byte host nonce (F5 01 cdb[2:10]) + decoded reply[0x80:0x88]."""
+        """seed = 8-byte host nonce (F5 01 cdb[2:10]) + reply[0x80:0x88]. reply must already be
+        decoded with decode_plain_reply, not the raw bytes from the device."""
+        if len(host_nonce) != 8:
+            raise ValueError(f"host nonce is {len(host_nonce)} bytes, expected 8")
+        if len(reply) < 0x88:
+            raise ValueError(f"handshake reply is {len(reply)} bytes, expected at least 0x88")
         return cls(bytes(host_nonce) + bytes(reply[0x80:0x88]))
 
     def _lfsr(self, addr, nblocks):
