@@ -131,19 +131,23 @@ class Discovery(unittest.TestCase):
         os.makedirs(d)
         for k, v in (("idVendor", "32bb"), ("idProduct", "0004"), ("busnum", "1"), ("devnum", "12"),
                      ("product", "HiBy W4")):
-            open(os.path.join(d, k), "w").write(v + "\n")
+            with open(os.path.join(d, k), "w") as f:
+                f.write(v + "\n")
         for n, cls, drv, desc in interfaces:
             i = os.path.join(root, f"1-4:1.{n}")
             os.makedirs(i)
-            open(os.path.join(i, "bInterfaceNumber"), "w").write(f"{n:02x}\n")
-            open(os.path.join(i, "bInterfaceClass"), "w").write(cls + "\n")
+            with open(os.path.join(i, "bInterfaceNumber"), "w") as f:
+                f.write(f"{n:02x}\n")
+            with open(os.path.join(i, "bInterfaceClass"), "w") as f:
+                f.write(cls + "\n")
             if drv:
                 os.makedirs(os.path.join(root, "drv", drv), exist_ok=True)
                 os.symlink(os.path.join(root, "drv", drv), os.path.join(i, "driver"))
             if desc is not None:
                 h = os.path.join(i, f"0003:32BB:0004.{n:04X}")
                 os.makedirs(h)
-                open(os.path.join(h, "report_descriptor"), "wb").write(desc)
+                with open(os.path.join(h, "report_descriptor"), "wb") as f:
+                    f.write(desc)
 
     def test_firmware_100_layout_driverless_interface_2(self):
         with tempfile.TemporaryDirectory() as root:

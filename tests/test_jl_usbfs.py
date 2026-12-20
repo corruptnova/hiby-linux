@@ -154,7 +154,8 @@ class Races(unittest.TestCase):
             Discovery().make(root, "3-2", 0x4C4A, 0x2942)
             os.remove(os.path.join(root, "3-2", "devnum"))           # re-enumerating
             os.makedirs(os.path.join(root, "3-5"))
-            open(os.path.join(root, "3-5", "idVendor"), "w").write("4c4a\n")   # no idProduct yet
+            with open(os.path.join(root, "3-5", "idVendor"), "w") as f:  # no idProduct yet
+                f.write("4c4a\n")
             self.assertEqual(usbfs.find_bootloaders(root), [])
 
     def test_interface_half_gone_is_skipped(self):

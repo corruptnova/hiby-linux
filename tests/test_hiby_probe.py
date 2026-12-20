@@ -13,19 +13,22 @@ def make_w4(root, interfaces):
     os.makedirs(d)
     for k, v in (("idVendor", "32bb"), ("idProduct", "0004"), ("busnum", "1"), ("devnum", "15"),
                  ("product", "HiBy W4"), ("bcdDevice", "0100")):
-        open(os.path.join(d, k), "w").write(v + "\n")
+        with open(os.path.join(d, k), "w") as f:
+            f.write(v + "\n")
     for n, cls, eps, drv, desc in interfaces:
         i = os.path.join(root, f"1-4:1.{n}")
         os.makedirs(i)
         for k, v in (("bInterfaceNumber", f"{n:02x}"), ("bInterfaceClass", cls), ("bNumEndpoints", f"{eps:02x}")):
-            open(os.path.join(i, k), "w").write(v + "\n")
+            with open(os.path.join(i, k), "w") as f:
+                f.write(v + "\n")
         if drv:
             os.makedirs(os.path.join(root, "drv", drv), exist_ok=True)
             os.symlink(os.path.join(root, "drv", drv), os.path.join(i, "driver"))
         if desc is not None:
             h = os.path.join(i, f"0003:32BB:0004.{n:04X}")
             os.makedirs(h)
-            open(os.path.join(h, "report_descriptor"), "wb").write(desc)
+            with open(os.path.join(h, "report_descriptor"), "wb") as f:
+                f.write(desc)
 
 
 class Candidates(unittest.TestCase):
