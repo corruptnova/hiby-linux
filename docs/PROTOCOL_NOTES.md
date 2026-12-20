@@ -2,8 +2,9 @@
 
 Source: static analysis (Ghidra 12.2 decompilation + strings) of the files HiBy USB DFU Tool 1.3.9 installs
 (hibydfutools.exe, QCC/HidDfu.dll, JL/jl_firmware_upgrade_x86.dll, ...), plus USB captures of that tool.
-Sections that say "observed" or "real hardware" were checked on a real W4 CYAN. Items marked
-**(verify)** are inferences.
+Sections that say "observed" or "real hardware" were checked on a real W4 CYAN. Inferences are marked
+**(?)**, **(unverified)** or **(inference)**, or worded as "likely" or "probably". The notes were written in
+order; where a later section corrected an earlier one, the earlier one was updated to match.
 
 ## 1. Architecture
 
@@ -79,7 +80,7 @@ v1 devices: whole report is returned as-is, with no checksum or status checks.
 | cmd (u32) | payload | response | used for |
 |---|---|---|---|
 | `0x00000006` | none | data[0]=major, data[1]=minor (bytes 6,7) | protocol discovery; major<2 → v1 |
-| `0x00000000` | `02 <key>` | ASCII JSON in data, e.g. `{"3":"1.23"}` **(verify exact form)** | info query |
+| `0x00000000` | `02 <key>` | ASCII JSON in data, e.g. `{"3":"1.30"}` (v1 and v2 replies as observed: section 7) | info query |
 | `0x1000000A` | none | none read | reboot (Airoha & JL) |
 | `0xAABB55FF` | none | none read | JL: enter DFU / uboot mode |
 
@@ -104,6 +105,8 @@ Parsing: drop NUL bytes, regex `\{[^}]+\}`, JSON object, value at key `str(key)`
 - Data: chunk = output_len − 6; `skip` is relative to the current file position (fseek SEEK_CUR);
   last_flag = 1 only on the packet that reaches end of file; 2 ms between packets (HID_DATA_SEND_WAIT_TIME_MS).
 - Validation: repeat IS_VALIDATION_DONE_REQ, sleeping the CFM's delay, until TRANSFER_COMPLETE_IND (60 s cap).
+  The W4 BT answered with opcode 0x22 instead, which isn't in the DLL's table
+  (section 7, "First real BT flash").
 - TRANSFER_COMPLETE_RES(0) → chip reboots; wait ≤60 s for it to vanish, reconnect (DLL: 10 × 2 s),
   connect → SYNC (resume 3) → START → PROCEED_TO_COMMIT(0) → COMMIT_REQ → COMMIT_CFM(0) → COMPLETE_IND → disconnect.
 - ERROR_IND(code) → host answers ERROR_RES(code) and disconnects. Read timeout 70 s (HID_WAIT_TIME_MS).
@@ -117,16 +120,19 @@ Parsing: drop NUL bytes, regex `\{[^}]+\}`, JSON object, value at key `str(key)`
 - Linux feasibility: **medium**. btapi.dll is large (2.5 MB, x86). The RACE FOTA flow needs RE
   (or prior public RACE research). The HID interface is page FF32 usage 03.
 
-### 4c. JieLi (JL.exe → jl_firmware_upgrade_x86.dll)
+### 4c. JieLi (JL.exe → jl_firmware_upgrade_x86.dll): decoded with a USB capture, implemented in `jldfu`
 - GUI sends hiby_hid `0xAABB55FF`. The device re-enumerates as a **USB mass-storage "uboot" disk**,
   and the DLL drives it with vendor SCSI commands (`jl_usb_scsi_windows`, `DeviceIoControl`).
 - `JLdfuInit.ufw` (876 KB) is loaded for the probe. Firmware files are `.ufw` and contain
   PID/VID + chip name, which are checked against the device before flashing.
 - Chips: AC790N/AC791N/AC792N (uboot banner `wl83uboot1.00`); keys/AES fields present in DLL.
-- Linux feasibility: **medium-hard**. SCSI vendor commands can be sent via SG_IO (`/dev/sgN`),
-  but the command set, any key/encryption step, and the UFW format need RE of the 1–2 MB DLL.
+- Linux: done. The command set, the crypto and the UFW format came from the DLL together with a USB
+  capture of the official tool (the JieLi parts of section 7). SG_IO (`/dev/sgN`) refuses vendor opcodes
+  without CAP_SYS_RAWIO, so `jldfu` speaks USB mass-storage bulk-only transport over usbfs instead.
 
 ## 5. Running the Windows helpers under Wine instead (shortcut)
+Not pursued: both W4 chips now have native Linux updaters. It may still help for Airoha devices.
+
 Each helper is a small console program with a clean CLI, so a hybrid is possible: a native Linux
 front-end that does the hiby_hid part + OTA download, and calls helpers under Wine.
 Requirements **(unverified)**: Wine must expose the real HID device (hidraw backend + udev
@@ -141,7 +147,7 @@ Response JSON: `code`, `result` (`code 6` = "This version is newest"), and firmw
 `fileName, downUrl, showNumber, packageSize, languageCode, md5Code, isDownVersion, describes,
 versionNumber, productName`. The download is MD5-checked; files go to `<appdir>/download/`.
 
-## 8. HiBy W4 specifics (observed on a real W4 CYAN, 2026-12-18)
+## 7. HiBy W4 specifics (observed on a real W4 CYAN, 2026-12-18)
 
 The W4 has **two chips with separate firmware**, selected by the device's mode:
 
@@ -150,11 +156,12 @@ The W4 has **two chips with separate firmware**, selected by the device's mode:
 | UAC (USB DAC) | `32bb:0004` "HiBy W4", high-speed, bcdDevice 1.01 | JieLi AC792N | `HiBy_W4_CYAN_1_30_RELEASE_20261013.ufw` (CYAN) / `HiBy_W4_1_30_...ufw` (other colors) | hiby_hid → JL uboot over SCSI |
 | BT (power switch in lower/charging position) | hub `0a12:4010` → `0a12:4007` "HiBy W4 BT", full-speed, bcdDevice 30.29 | Qualcomm QCC518x | `HiBy_W4_BT_1_30_1_RELEASE_20261013.bin` (same for all colors) | Qualcomm HID upgrade (section 4a) |
 
-### USB interfaces in UAC mode
+### USB interfaces in UAC mode, DAC firmware 1.00
+Firmware 1.30 moved the control interface to #3, with an endpoint (next section).
 - if0/if1: UAC2 audio (EP3 OUT isochronous)
-- **if2: vendor HID (page FF32 expected), 0 endpoints, HID descriptor 19 bytes.** Linux `usbhid` rejects
-  it (`couldn't find an input interrupt endpoint`), so **no hidraw node exists**. Talk to it with
-  usbfs control transfers: SET_REPORT `21 09 0305 0002`, GET_REPORT `A1 01 0305 0002`, 62 bytes.
+- **if2: vendor HID (page FF32, see the probe below), 0 endpoints, HID descriptor 19 bytes.**
+  Linux `usbhid` rejects it (`couldn't find an input interrupt endpoint`), so **no hidraw node exists**.
+  Talk to it with usbfs control transfers: SET_REPORT `21 09 0305 0002`, GET_REPORT `A1 01 0305 0002`, 62 bytes.
   `hiby_probe.py` does exactly this, read-only.
 - if3: consumer-control HID (media keys), bound to usbhid → `/dev/hidrawN`. Not used by the tool.
 
@@ -168,10 +175,11 @@ The W4 also offers UAC1 mode, which hasn't been observed. It may change the inte
 even the product ID. HiBy's device table only knows `32bb:0004` with usage page FF32, and our tools
 find the control interface by its FF32 report descriptor, not by its number.
 
-### Probe results on a real W4 CYAN (UAC mode, 2026-12-18)
+### Probe results on a real W4 CYAN (UAC mode, DAC firmware 1.00, 2026-12-18)
 - if2 report descriptor: `06 32 ff 09 03 a1 01 85 05 09 00 75 08 95 3d b2 02 01 c0`
   (page FF32, usage 3, report ID 5, 61-byte feature report).
-- **Speaks protocol v1.** cmd 6 (protocol version) returned stale bytes (the report descriptor) instead
+- **Speaks protocol v1** (firmware 1.30 speaks v2, see "W4 DAC firmware 1.30 on real hardware").
+  cmd 6 (protocol version) returned stale bytes (the report descriptor) instead
   of a reply, so the host falls back to v1, as the Windows tool does. v1 replies are short and have no
   checksum: `00 00 00 00` + JSON.
 - Key 0 = `HiBy W4 CYAN`, key 1 (MCU) = `AC7923B`, key 3 (firmware) = `1.00`.
@@ -221,29 +229,37 @@ CRC16 below = CRC16-CCITT/XModem (poly 0x1021, init 0).
   +00 u16 CRC16(header[2:0x40])          (verified on all 3 files)
   +02 u16 crc of something else (?)
   +04 u32 total file size                (verified)
-  +08 u16 12 (W4) / 11 (JLdfuInit)       (?)
+  +08 u16 record count: 12 (W4) / 11 (JLdfuInit)
   +0A u16 4                              (?)
   +0C u32 0x200                          (?)
   +10 char[] chip name "AC792N"
-0x040  6 records × 0xA0 bytes (first 0x40 of each descrambled with a fresh keystream)
-  +00 u16 type   +02 u16 index (0,2,4,...)   +04 u16 CRC16(raw payload) (verified for type 0x64)
-  +08 u32 file offset   +0C u32 length   +10 u32 aligned length   +14.. extra (e.g. flash addr 0xDFF000, size 0x200000)
-0x400  payloads (still encrypted with a second layer, presumably the chip's flash key; written as-is)
+0x040  record table, count × 0x50 bytes (each entry scrambled on its own)
+  +00 u16 type   +02 u16 index   +04 u16 CRC16 of the record data (after decryption)   +06 u16 0
+  +08 u32 file offset   +0C u32 length   +10 u32 aligned length   +14 u32 0   +18 u32 (?)
+  +1C u32 flash address   +20 u32 region size   +24 char[28] name   +40 char[16] file name
+0x400  record data, stored raw (the CRC matches the file bytes) or XOR'd per 32-byte chunk with
+       the LFSR, key 0xF181 ^ (file offset >> 2)
 ```
-W4 CYAN V1.30 records: `0x00` app 0x34D000 B @0x400 · `0x37` 0x60 B · `0x32` 0x18D90 B (flash 0xDFF000) ·
-`0x64` 0x2F9ED B · `0xFB` 5 B · `0xA1` 0x90 B. CYAN vs. standard differ in the app image and in record `0xA1`,
-which is likely the product-ID block that `JL_getUfwPidVid` compares with the device ("dfu file not match").
+Only the flash image (type 0x00, `flash.bin`, stored raw) and the type 0x32 resource packs are written
+to flash. Some of the 12 W4 CYAN V1.30 records: `0x00` flash image 0x34D000 B at file offset 0x400 ·
+`0x32` LOGOPACKRES 0xB5E0 B (flash 0xDCD000) · `0x32` UIPACKRES 0x18D90 B (flash 0xDFF000) ·
+`0x64` 0x2F9ED B · `0x37` 0x60 B · `0xFB` 5 B · `0xA1` 0x90 B. The rest are listed under "JieLi protocol,
+fully decoded". An early comparison of six of the records found CYAN and standard differing in the
+flash image and in record `0xA1`, which is likely the product-ID block that `JL_getUfwPidVid` compares
+with the device ("dfu file not match"). `jldfu` compares the product ID in the image header instead.
 
 ### JieLi uboot command layer (jl_firmware_upgrade_x86.dll, partial)
 - Exports are behind jump stubs: `JL_loadUfwData`=0x1012a680, `JL_getUfwPidVid`=0x1012a600,
   `JL_queryDevicePidVid`=0x1012ad40, `JL_upgradeDevice`=0x1012b140, `JL_getChipDeviceName`=0x1012a310.
 - SCSI I/O: `IOCTL_SCSI_PASS_THROUGH_DIRECT` (0x4D014) in 0x10139eb0 / 0x1013a550 / 0x1013aa50 / 0x1013b1f0.
 - Command blocks are 16 bytes. Before sending, the DLL may put CRC16(cdb[0:12]) into cdb[12:14] and a random
-  byte into cdb[15], and in one mode passes the CDB through a transform (0x1010b4b0, probably encryption).
-  So the AC792N ("wl83uboot1.00") is **not** the plain FB/FC/FD loader protocol that kagaimiq documented for
-  older chips. AC792N isn't in jl-uboot-tool's support table.
-- Best next step: capture a real update (Windows VM + USB passthrough, host `usbmon` + Wireshark) to get
-  ground-truth CDBs, then match them against this code.
+  byte into cdb[15], and in one mode passes the CDB through a transform (0x1010b4b0, the scrambling
+  described in the next section).
+  So the AC792N ("wl83uboot1.00") uses the FB/FC/FD opcode family that kagaimiq documented for older
+  chips, plus an F5 01 handshake, but only its ROM stage is plain: once the loader runs, command blocks
+  are scrambled and data is encrypted with a session key. AC792N isn't in jl-uboot-tool's support table.
+- The next step was a USB capture of a real update (Windows VM + USB passthrough, host `usbmon`),
+  matched against this code: see "Official upgrade, captured".
 
 ### JieLi DLL, deeper (2026-12-18)
 **Device discovery (JL.exe + DLL).** JL.exe reads the chip name from the `.ufw` (`JL_getChipDeviceName`
@@ -253,9 +269,9 @@ USB), parses the SCSI vendor/product strings and matches chip codes. Probe mode 
 loads `JLdfuInit.ufw` instead of the firmware.
 
 **Obfuscated strings.** 16-byte hex constants XOR'd with `52 A4 69 F3 E6 ED DA 95 0B 37 4F BF 7E FC F8 F0`:
-`\\?\`, `LOADER`, `uboot1.00`, `JLDGAUTH`, `WorkEvent`, `dllEvent`, `jielikeji2010ipo` (16 bytes, likely
-an AES-128 key; used in FUN_1010b870), chip codes `wl80 wl82 wl83 br21 br22 br23 br25 br27 br28 br29
-br30 br36 br50 bd19 bd29 bd47 bd49 sh54`. The AC792N family code is **wl83** (`wl83uboot1.00`).
+`\\?\`, `LOADER`, `uboot1.00`, `JLDGAUTH`, `WorkEvent`, `dllEvent`, `jielikeji2010ipo` (the AES-128
+master key of the F5 01 session, used in FUN_1010b870), chip codes `wl80 wl82 wl83 br21 br22 br23
+br25 br27 br28 br29 br30 br36 br50 bd19 bd29 bd47 bd49 sh54`. The AC792N family code is **wl83** (`wl83uboot1.00`).
 
 **Command blocks** (16-byte CDB, IOCTL_SCSI_PASS_THROUGH_DIRECT, sense 0x20 bytes, timeout from object):
 - Opcodes from the protocol object constructor (FUN_1012c460): **0xFB write, 0xFC control, 0xFD read**,
@@ -269,9 +285,11 @@ br30 br36 br50 bd19 bd29 bd47 bd49 sh54`. The AC792N family code is **wl83** (`w
      `(chk << 8) | (~chk & 0xFF)`. Byte 0 (opcode) stays clear.
   3. **keyed** (object flag +0x68): cdb[12..13] = CRC-16/CCITT(cdb[0..11]); if a session key is set,
      cdb[2..13] are transformed with it (FUN_100e6ab0); cdb[14..15] = CRC-16(cdb[0..13]).
+  With the W4, the capture shows way 1 before the loader starts and way 2 after it. Way 3 wasn't seen.
 - JieLi LFSR (FUN_100e5420 + FUN_100e4a50): `out = k & 0xFF; k = (k << 1) ^ (0x1021 if k & 0x8000)`,
   optional `k ^= addr >> 2` seed tweak. It's the same keystream as the `.ufw` scrambling.
-- `JLDGAUTH` is used in FUN_10136b70 / FUN_10136e60 (probably an authentication step).
+- `JLDGAUTH` is used in FUN_10136b70 / FUN_10136e60 (probably an authentication step). It never
+  appeared on the wire with the W4, where the handshake is F5 01.
 
 **Observed on the real W4 CYAN (2026-12-18, `~/w4-jl-capture.pcap`, HiBy tool in a Windows VM):**
 - The tool's HID traffic matches the decode byte for byte: cmd 6 (stale reply, so v1), keys 0 and 3, then
@@ -281,8 +299,8 @@ br30 br36 br50 bd19 bd29 bd47 bd49 sh54`. The AC792N family code is **wl83** (`w
   command channel only.
 - **Leaving update mode without flashing:** unplugging/replugging the USB cable keeps it in the bootloader
   (the W4 has a battery, so the chip keeps running). **Pressing and holding the power button**, about 10 s (HiBy's documented forced shutdown)
-  brought it back as the normal DAC `32bb:0004` about 9 s later. A software exit (e.g. a JieLi "run app"
-  command) is still to be found in the capture.
+  brought it back as the normal DAC `32bb:0004` about 9 s later. The software exit is `FC 0C` (run app),
+  found in the capture of the official upgrade below.
 - HiBy's `JL\JL.exe` is 32-bit and needs the **x86** VC++ 2015-2022 runtime (MSVCP140/VCRUNTIME140). The
   installer ships only x64 copies, so on a clean Windows the helper fails to load ("Process crashed") and
   no JieLi command is ever sent.
@@ -296,14 +314,17 @@ Decoder: `tools/jl_capture.py captures/... 10`. The upgrade succeeded.
    `FB 08 00 10 30 00 00 01` = jump to 0x103000, arg 1. Reply `fb 08 …`.
 2. **Loader stage, scrambled CDBs** (CRC-8 in byte 15, LFSR over bytes 1..14; bytes 11..14 = session
    counter BE32, e.g. 0x364, 0x365 … confirmed on every command):
-   `F5 01` (in 256), `FC 0A` (in 16, flash ID), `FC 14` (in 16, buffer size), `FC 85` (out 256),
-   `FC 86` (in 512), so probably the auth exchange. This whole sequence ran three times (JL.exe probe +
-   upgrade); the third loader upload differs in some blocks.
+   `F5 01` (in 256, session handshake), `FC 0A` (in 16, flash ID), `FC 14` (in 16, buffer size),
+   `FC 85` (out 256, start of isd_config.ini), `FC 86` (in 512, flash header and file table), all
+   decoded below. This whole sequence ran three times (JL.exe probe + upgrade). The third run is the
+   upgrade. Its loader upload differs in some blocks because the upload ends with an isd_config.ini:
+   the firmware's for the upgrade, JLdfuInit.ufw's for JL.exe's probe ("JieLi details settled").
 3. **Flash:** per 4 KB sector `FB 01 <addr>` erase + `FC 13 <addr> <len>` checksum; writes
    `FB 04 <addr BE32> <len BE16> 00 <crc16 BE> …`, mostly 32 KB (0x8000). 461 writes, 14.8 MB in total
-   (more than the 3.8 MB file), covering 0x0–0xE18000. **The boot area 0x0–0x5000 is written last, and the
-   final write is 32 bytes at 0x5000** (likely the "image valid" marker). Then every region is
-   verified with `FC 13`.
+   (more than the 3.8 MB file: the 0xFF gaps between the image and the resource packs are written too),
+   covering 0x0–0xE18000. **The boot area 0x0–0x5000 is written last, and the final write is 32 bytes at
+   0x5000**: app_dir_head, image[0x5000:0x5020]. Writing it last completes the new firmware. Then every
+   region is verified with `FC 13`.
 4. **Exit:** `FC 0C 00 00 07 D0` = run app after 2000 ms. No reply; the device re-enumerated as the
    DAC 32bb:0004 four seconds later.
 
@@ -490,13 +511,16 @@ and doc.zh-jieli.com/Tools/zh-cn/dev_tools/forced_upgrade/.
   id EF4018, buffer 0x8000, variant AC792N_W4_CYAN, and FC 84 was rejected with sense 05/24 as in
   HiBy's run. usbfs bulk-only transport works as a normal user with the uaccess rule.
 
-## 7. Suggested Linux tool layout
-1. `hidapi` (hidraw backend) + Python or C: enumerate, match table (section 2), hiby_hid (section 3).
-2. QCC back-end: native implementation of the upgrade protocol (section 4a).
-3. Airoha back-end: RE `UsbHidDfuTask` in btapi.dll, or try airoha.exe under Wine first.
+## 8. Linux tool layout
+1. hiby_hid (sections 2 and 3): done, in `hiby_probe.py` (read-only) and `jldfu/dacmode.py`. Python with
+   usbfs control transfers instead of hidapi, because under DAC firmware 1.00 the control interface has
+   no endpoint and the kernel creates no hidraw node for it.
+2. QCC back-end: done (`qccdfu`, section 4a), over hidraw.
+3. Airoha back-end: not started. RE `UsbHidDfuTask` in btapi.dll, or try airoha.exe under Wine first.
 4. JieLi back-end: done (`jldfu`). It speaks bulk-only transport over usbfs instead of
    SG_IO, because SG_IO refuses vendor opcodes without CAP_SYS_RAWIO.
-5. udev rule granting user access to `/dev/hidraw*` for VIDs 22e1, 32bb, 3302, 0a12.
+5. udev rules: done (`70-hiby.rules`). usbfs access for the hiby_hid devices (32bb:0004, 22e1:f00a–f00e,
+   3302:51c0) and the JieLi bootloader (4c4a:2942), hidraw access for the Qualcomm devices.
 
 Key function addresses (hibydfutools.exe): packet build `0x140003ad0`, send+recv `0x140004170`,
 response check `0x140004710`, protocol discovery `0x140004c50`, info query `0x140003830`,
