@@ -47,7 +47,12 @@ During an update, the DAC chip's built-in bootloader only loads a small program 
 
 The loader is JieLi's code, so it isn't included here. `jl_update.py` reads it from your copy of the DLL each time it runs, decrypts it and checks its SHA-256. It only accepts the loader that ships with HiBy USB DFU Tool 1.3.9, the one this tool was checked against.
 
-The DLL is never run, so you don't need Wine. Installing HiBy's tool under Wine is just one way to get the file. By default `jl_update.py` looks in `~/.wine/drive_c/Program Files (x86)/HiBy/HiBy USB DFU Tool/JL/`. If your copy is somewhere else, pass `--dll PATH`.
+The DLL is never run, so you don't need Wine. Installing HiBy's tool under Wine is just one way to get the file. `jl_update.py` looks for it in two places, in this order:
+
+1. A `JL` folder next to this repository's folder. If the repository is `~/src/hiby-linux`, that's `~/src/JL/jl_firmware_upgrade_x86.dll`. You get this layout by copying the `JL` folder from HiBy's tool next to the repository, or by putting the repository inside HiBy's tool folder.
+2. `~/.wine/drive_c/Program Files (x86)/HiBy/HiBy USB DFU Tool/JL/`, where HiBy's installer puts it under Wine.
+
+If your copy is somewhere else, pass `--dll PATH`.
 
 ### Packages
 
