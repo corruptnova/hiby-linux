@@ -33,7 +33,8 @@ def rva2off(secs, rva):
 
 
 def resources(path):
-    d = open(path, "rb").read()
+    with open(path, "rb") as f:
+        d = f.read()
     rsrc_rva, secs = sections(d)
     base = rva2off(secs, rsrc_rva)
 
@@ -70,5 +71,6 @@ if __name__ == "__main__":
         for (typ, name, lang), data in resources(path):
             if str(typ) == want:
                 fn = os.path.join(outdir, f"{typ}_{name:#x}.bin" if isinstance(name, int) else f"{typ}_{name}.bin")
-                open(fn, "wb").write(data)
+                with open(fn, "wb") as f:
+                    f.write(data)
                 print(fn, len(data))
